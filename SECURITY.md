@@ -15,6 +15,7 @@ asset owner through their designated security channel.
 
 ## Supported content
 
-The latest `main` branch is the supported defensive release. Detection content
+The latest `main` branch is the supported public PoC release. Detection content
 requires local validation because logging and request normalization vary by
-sensor, proxy, and IIS deployment.
+sensor, proxy, and IIS deployment. The active scripts intentionally cross a
+code-execution boundary when their target meets the documented prerequisites.

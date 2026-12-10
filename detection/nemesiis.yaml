@@ -24,7 +24,7 @@ detection:
             - '/default.aspx/'
     condition: session_and_pragma and traversal_and_target
 falsepositives:
-    - Authorized CVE-2026-142748 marker checks
+    - Authorized CVE-2026-142748 validation or exploit runs
 level: critical
 tags:
     - attack.initial-access

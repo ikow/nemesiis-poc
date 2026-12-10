@@ -8,4 +8,6 @@ was affected.
 For validation, use an isolated Windows snapshot that you own, record its OS
 build and `System.Web.dll` file versions, and compare them with the applicable
 Microsoft advisory row before and after updating. Do not expose the lab to the
-internet. The active marker checker must be the only probe used against it.
+internet. Use the marker check first. Run the command PoC only when validating
+the exploit itself, and expect it to execute under the IIS application-pool
+identity.

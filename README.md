@@ -1,151 +1,182 @@
-# NemesIIS (CVE-2026-142748): IIS & ASP.NET RCE Detection and Validation
+# NemesIIS (CVE-2026-142748) — IIS / ASP.NET Pre-Auth RCE PoC
 
-[![CVE](https://img.shields.io/badge/CVE-2026--142748-critical-red)](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
-[![CVSS 9.8](https://img.shields.io/badge/CVSS-9.8-critical)](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
+[![CVE](https://img.shields.io/badge/CVE--2026--142748-NemesIIS-red)](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
+[![Exploit](https://img.shields.io/badge/PoC-command%20execution-critical)](exploit/nemesiis_exploit.py)
+[![Detection](https://img.shields.io/badge/detection-Sigma%20%7C%20Suricata%20%7C%20WAF-blue)](detection/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**NemesIIS** is a defensive toolkit for **CVE-2026-142748**, a
-pre-authentication remote code execution vulnerability in Microsoft IIS and
-ASP.NET (.NET Framework). It provides an authorized marker-only check, passive
-IIS/ASP.NET inventory, Sigma rules, Suricata signatures, ModSecurity rules,
-Microsoft Defender hunting queries, and remediation guidance.
+**NemesIIS** is a public proof-of-concept and detection repository for
+**CVE-2026-142748**, a pre-authentication remote code execution chain in
+Microsoft IIS and classic ASP.NET (`System.Web` / .NET Framework).
 
-Designed for security engineers, SOC teams, incident responders, detection
-engineers, vulnerability managers, and Chief Information Security Officers
-(CISOs) responding to the Microsoft IIS/ASP.NET RCE risk.
+The repository includes a reflected command-output exploit, a random
+marker-only RCE check, IIS/ASP.NET discovery and host inventory, Suricata and
+ModSecurity rules, Sigma detections, and Microsoft Defender hunting queries.
 
-> **Priority:** Treat internet-facing classic ASP.NET applications as urgent
-> investigation targets. Install the exact OS/.NET security update from
-> Microsoft. Do not use server banners or a negative scan as proof of safety.
+## CVE Details
 
-## CISO / Executive Summary
-
-| Question | Answer |
+| | |
 |---|---|
-| **What is the risk?** | Unauthenticated code execution in an exposed IIS worker process. |
-| **Is user interaction required?** | No. The documented chain is request-based and pre-authentication. |
-| **What should be prioritized?** | Internet-facing or remotely accessible IIS applications using ASP.NET on .NET Framework. |
-| **What is the potential impact?** | Compromise of application data and secrets, persistence, lateral movement, and service disruption within the worker identity's privileges. |
-| **What is the primary fix?** | Install the applicable Microsoft CVE-2026-142748 update and complete required restarts. |
-| **Can WAF rules replace patching?** | No. Use the supplied rules only as defense in depth. |
+| **CVE** | CVE-2026-142748 |
+| **Name** | NemesIIS |
+| **Impact** | Unauthenticated code execution in an IIS worker process |
+| **Attack surface** | Network-accessible IIS applications using classic ASP.NET on an affected Windows/.NET Framework build |
+| **User interaction** | None |
+| **Affected runtime** | ASP.NET (`System.Web`) on .NET Framework; not ASP.NET Core |
+| **Remediation** | Install the exact Microsoft update for the host OS and Framework branch |
 
-The vulnerability is in the classic ASP.NET dynamic-compilation path. Product
-names and response headers do not establish exposure by themselves; teams must
-verify the Windows build, installed .NET Framework branch, relevant
-`System.Web.dll` versions, application configuration, and network reachability.
+An IIS or ASP.NET response header alone does not prove exposure. The complete
+chain depends on the application mapping, legacy path behavior, dynamic
+compilation, target component path, and installed Microsoft updates.
 
-## Security Engineer Quick Start
+## Attack Chain
 
-### 1. Find candidate IIS/ASP.NET services without exploiting them
+1. The cookieless `/(X(A))/` prefix reaches legacy ASP.NET path handling.
+2. Repeated triple-dot segments traverse to an `aspnet_webadmin` page in
+   `C:\Windows\WinSxS`.
+3. The query `\..` sequence restores parser state after the long path suffix.
+4. U+201D and U+2028 break out of the generated VB.NET `#ExternalSource`
+   directive and inject compiler input.
+5. A guarded `Shared Sub New` runs before normal request processing fails.
+6. The command PoC launches `cmd.exe` through `WScript.Shell` and reflects its
+   output in the HTTP body.
+
+The injection remains entirely in one decoded URL segment. `poc/` and
+`exploit/` use raw TCP/TLS so the client does not rewrite backslashes or
+normalize the request target.
+
+## Exploits
+
+### Reflected command execution
 
 ```bash
+python3 exploit/nemesiis_exploit.py \
+  --target https://target.example \
+  --cmd "whoami"
+```
+
+Without `--winsxs`, the exploit first uses the marker-only check to find a
+responsive component and then sends **one** command request to that exact
+folder. To use a component found through local inventory:
+
+```bash
+python3 exploit/nemesiis_exploit.py \
+  --target https://target.example \
+  --winsxs amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_VERSION_none_HASH \
+  --cmd "ipconfig /all"
+```
+
+The command is UTF-8/Base64 encoded inside a PowerShell `EncodedCommand`
+header. The compact 254-character VB.NET segment reads that header, starts the
+command, and returns merged stdout/stderr as Base64 between random response-body
+markers. This avoids putting command metacharacters, quotes, or `/` characters
+inside the vulnerable URL segment.
+
+PowerShell, `WScript.Shell`, the selected WinSxS page, and command execution
+under the application-pool identity must all be available. The command is
+limited to 2,048 UTF-8 bytes to stay below common header limits.
+
+> **Validation status:** unit tests validate the corrected request bytes, raw
+> transport, 254-character injection budget, encoded command, and output
+> parser. This repository does not include a vulnerable Windows image, and this
+> exact implementation has not been executed against a live vulnerable target.
+
+### Marker-only RCE check
+
+```bash
+python3 poc/nemesiis_check.py --target https://target.example
+```
+
+This check only sets a random `X-NemesIIS-Check` response header. It does not
+start a process. An exact marker confirms target-side code execution; a missing
+marker is inconclusive.
+
+## Detection Rules
+
+| File | Coverage |
+|---|---|
+| `detection/nemesiis.rules` | Suricata rules for the injection, traversal, and check response |
+| `detection/modsecurity.conf` | ModSecurity rules for raw/decoded request forms |
+| `detection/nemesiis.yaml` | Sigma rules for IIS requests and correlated Windows activity |
+| `detection/nemesiis_hunting.kql` | Microsoft Defender for Endpoint hunting queries |
+
+Deploy network rules in detection-only mode first. IIS, proxies, WAFs, and
+sensors can retain different encoded or decoded forms of the long URI.
+Correlate the request with `w3wp.exe` compilation followed by `powershell.exe`,
+`cmd.exe`, unexpected outbound traffic, or executable web-file creation.
+
+## Quick Start
+
+```bash
+# Find candidate IIS / classic ASP.NET services without sending the RCE payload
 python3 scanner/nemesiis_scan.py --targets authorized-hosts.txt
-python3 scanner/nemesiis_scan.py --target host.example --ports 443,8531
-```
 
-The network scanner only performs ordinary HTTP requests. Results are
-`framework_exposed`, `iis_exposed`, or `unknown`—never vulnerable or patched.
-
-### 2. Inventory an authorized Windows host
-
-From Git Bash/MSYS or WSL:
-
-```bash
+# Inventory OS, Framework, and System.Web.dll versions on a Windows host
 bash scanner/nemesiis_scan.sh
+
+# Run the active random-marker RCE check
+python3 poc/nemesiis_check.py --target https://target.example
+
+# Run the command-output exploit
+python3 exploit/nemesiis_exploit.py --target https://target.example --cmd whoami
+
+# Validate repository logic and request bytes
+python3 -m unittest discover -s tests -v
 ```
 
-This records the Windows build, .NET release key, and standard 32-bit/64-bit
-`System.Web.dll` versions. Compare every result with the exact OS and Framework
-row in Microsoft's advisory.
+Use only an origin for `--target`, such as `http://host:8080`; do not append an
+application path, query string, or fragment.
 
-### 3. Confirm code execution in an isolated or explicitly authorized target
+## Repository Structure
 
-```bash
-python3 poc/nemesiis_check.py --target https://host.example:443
+```text
+NemesIIS/
+├── exploit/
+│   └── nemesiis_exploit.py      # Reflected command-output PoC
+├── poc/
+│   ├── nemesiis_check.py        # Random marker check and raw HTTP transport
+│   └── run.sh                    # Marker-check wrapper
+├── scanner/
+│   ├── nemesiis_scan.py         # Non-executing network discovery
+│   └── nemesiis_scan.sh         # Local Windows/.NET inventory
+├── detection/
+│   ├── nemesiis.rules           # Suricata signatures
+│   ├── modsecurity.conf         # ModSecurity rules
+│   ├── nemesiis.yaml            # Sigma rules
+│   └── nemesiis_hunting.kql     # Defender hunting queries
+├── docs/
+│   └── ANALYSIS.md              # Request contract and confidence notes
+├── lab/
+│   └── README.md                # Isolated Windows lab guidance
+├── tests/                        # Wire-contract and parser tests
+├── SECURITY.md
+└── LICENSE
 ```
 
-For a known component folder or custom deployment:
+## Validation and Limitations
 
-```bash
-python3 poc/nemesiis_check.py \
-  --target https://host.example:443 \
-  --depth 8 \
-  --resume-depth 13 \
-  --winsxs x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_VERSION_NONE_HASH
-```
+| Result | Meaning |
+|---|---|
+| `CONFIRMED` from the marker check | Injected VB.NET executed for that component/path |
+| Command output between random markers | The compact command PoC ran and returned its output |
+| `NOT CONFIRMED` | Inconclusive; it does not mean patched or unaffected |
+| `framework_exposed` / `iis_exposed` | Candidate service only; not a vulnerability verdict |
 
-The checker executes only enough VB.NET on the target to return a random
-`X-NemesIIS-Check` header. It does not launch processes, write files, open
-sockets, or include reverse-shell/web-shell payloads. It is nevertheless an
-**active code-execution test**. A missing marker is **inconclusive**, not proof
-that the target is patched.
+The built-in WinSxS folders are a best-effort list, not an exhaustive update
+matrix. Inventory the target architecture and exact `aspnet_webadmin` folder
+when authorized. Shared type initializers run once per generated compilation
+unit, so every active request includes a random value in its virtual path.
 
-## CVE-2026-142748 Technical Overview
+## Mitigation
 
-The documented request chain combines:
-
-1. Cookieless-session rewriting through the `/(X(A))/` request prefix.
-2. Legacy .NET path normalization and repeated triple-dot traversal.
-3. Traversal into an ASP.NET `aspnet_webadmin` page under Windows WinSxS.
-4. Unicode quotation/line-separator injection into generated VB.NET source.
-5. Execution from a `Shared Sub New` type initializer during compilation.
-
-Exposure depends on the complete chain, including classic ASP.NET registration,
-IIS application mapping, path-handling behavior, dynamic compilation, and an
-applicable unpatched Framework build. ASP.NET Core and modern .NET have a
-different request/runtime pipeline and are outside this repository's scope.
-
-See `docs/ANALYSIS.md` for the request contract, confidence limits, and
-technical validation notes.
-
-## What Each Result Means
-
-| Result or signal | Supported conclusion | Unsupported conclusion |
-|---|---|---|
-| `CONFIRMED` from the active checker | The random marker code executed on that target. | The full compromise impact or worker privilege level. |
-| `NOT CONFIRMED` | No marker was returned for the attempted folders/depths. | Patched, unaffected, or safe. |
-| `framework_exposed` | A response advertises classic ASP.NET. | Vulnerable or missing an update. |
-| `iis_exposed` | A response advertises IIS. | ASP.NET is installed or vulnerable. |
-| Current `System.Web.dll` inventory | Exact local file evidence for advisory comparison. | Complete remediation without checking every applicable package/component. |
-
-## Detection Engineering
-
-| Artifact | Purpose | Fidelity |
-|---|---|---|
-| `detection/nemesiis.rules` | Suricata detection for the injection prefix, WinSxS traversal, and authorized-check response marker | Network request pattern |
-| `detection/modsecurity.conf` | ModSecurity protection using raw and decoded URI collections | WAF mitigation; tune before blocking |
-| `detection/nemesiis.yaml` | Sigma rules for IIS logs and Windows process/file telemetry | CVE-specific request plus generic host correlation |
-| `detection/nemesiis_hunting.kql` | Microsoft Defender for Endpoint hunting queries | Host investigation |
-
-Start WAF content in detection-only mode. Confirm whether your reverse proxy,
-IIS logs, and network sensor retain percent encoding, backslashes, full query
-strings, and long request targets. Hunt at the earliest layer that preserves
-the raw request.
-
-`w3wp.exe` launching `vbc.exe` can be legitimate dynamic compilation. Higher
-confidence comes from correlating a suspicious request with a command
-interpreter, executable web file, new outbound connection, or other unexpected
-behavior in the same worker/application pool.
-
-## Incident Response and Remediation
-
-1. **Contain:** Restrict exposed IIS endpoints to trusted networks where
-   operationally possible. Preserve IIS, reverse-proxy, WAF, EDR, and Windows
-   event telemetry before making disruptive changes.
-2. **Patch:** Install the exact CVE-2026-142748 package for the Windows and .NET
-   Framework combination, then complete Microsoft-required restarts.
-3. **Verify:** Record Windows build, update identifier, Framework release key,
-   and all relevant `System.Web.dll` versions. Do not accept a wildcard KB
-   prefix as evidence.
-4. **Hunt:** Review suspicious long/triple-dot requests and correlated activity
-   from `w3wp.exe`, especially compiler activity followed by unusual child
-   processes or executable file creation.
-5. **Recover:** If code execution is confirmed or compromise is suspected,
-   rotate application credentials, invalidate sessions, restore trusted web
-   content, and follow the organization's host-rebuild/incident process.
-
-Where patching cannot be completed immediately, test the documented temporary
-legacy-path compatibility switch in each application:
+1. Apply the applicable Microsoft CVE-2026-142748 update for every installed
+   .NET Framework branch and restart as required.
+2. Record the Windows build, update identifier, Framework release key, and all
+   relevant 32-bit and 64-bit `System.Web.dll` versions.
+3. Restrict externally reachable classic ASP.NET endpoints and hunt for the
+   full request chain and unexpected child processes from `w3wp.exe`.
+4. Treat the documented compatibility switch and WAF rules as temporary
+   defense in depth, not replacements for patching.
 
 ```xml
 <configuration>
@@ -155,50 +186,26 @@ legacy-path compatibility switch in each application:
 </configuration>
 ```
 
-Merge it with existing `AppContextSwitchOverrides` values. Treat this switch,
-WAF filtering, and network isolation as temporary controls rather than patch
-evidence.
-
-## Repository Layout
-
-```text
-NemesIIS/
-├── poc/          # Marker-only active validation
-├── scanner/      # Passive network fingerprint and Windows inventory
-├── detection/    # Sigma, Suricata, ModSecurity, and Defender KQL
-├── docs/         # Technical analysis and confidence limits
-├── lab/          # Safe lab guidance; no vulnerable image
-└── tests/        # Request-contract and scanner unit tests
-```
-
-## Validate the Repository
-
-```bash
-python3 -m unittest discover -s tests -v
-python3 -m py_compile poc/nemesiis_check.py scanner/nemesiis_scan.py
-bash -n poc/run.sh scanner/nemesiis_scan.sh
-```
-
-The tests validate the request bytes and decision contract. They do not replace
-testing against a correctly inventoried, isolated Windows/IIS target.
-
-## Accuracy and Safe-Use Policy
-
-- This repository does not claim every IIS host or named Microsoft product is
-  affected. The Microsoft OS/.NET package matrix is authoritative.
-- No credentials or private keys were identified in the current tree during
-  the December 9, 2026 publication review.
-- Git history can retain deleted content and testing notes. Audit history and
-  GitHub issues before placing proprietary material in this public repository.
-- Use the active checker only against systems you own or have explicit written
-  authorization to test.
+Merge the switch with existing `AppContextSwitchOverrides` values and test each
+application before production rollout.
 
 ## References
 
 - [Microsoft Security Response Center — CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
 - [Searchlight Cyber — NemesIIS technical write-up](https://www.slcyber.io/research/nemesiis-writeup)
 
+## Disclaimer
+
+This repository is for authorized security testing, research, and detection
+development. Do not run the active PoC or exploit against systems you do not own
+or have explicit permission to test.
+
 ## License
 
-MIT. Defensive use, testing authorization, and disclosure obligations remain
-the operator's responsibility.
+MIT
+
+---
+
+<p align="center">
+  <sub><b>Keywords:</b> NemesIIS, CVE-2026-142748, IIS RCE, ASP.NET RCE, System.Web vulnerability, Microsoft IIS exploit, .NET Framework exploit, pre-auth RCE, reflected command execution, IIS vulnerability scanner, Sigma rules, Suricata rules, ModSecurity rules, Microsoft Defender hunting, WScript.Shell, aspnet_webadmin, WinSxS traversal, ASP.NET dynamic compilation, proof of concept</sub>
+</p>

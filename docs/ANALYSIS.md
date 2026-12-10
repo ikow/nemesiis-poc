@@ -39,6 +39,26 @@ The component folder, physical traversal depth, application mapping, request
 filtering, TLS/proxy behavior, and target update status can all prevent the
 marker from appearing. Therefore no-marker is always inconclusive.
 
+## Command exploit design
+
+The command PoC keeps its decoded injection segment within the 255-character
+HTTP.sys budget. Its random eight-character token makes the virtual path unique
+and delimits output in the response body. A compact `WScript.Shell` call reads
+the launcher from a request header; the user command is nested as UTF-8/Base64
+inside a PowerShell `EncodedCommand`, rather than interpolated into VB source.
+PowerShell runs the decoded command through `cmd.exe`, merges stdout/stderr,
+and Base64-encodes the result for the client.
+
+Both active clients use raw HTTP/1.1 over TCP/TLS. High-level URL clients can
+rewrite the backslashes in the query-resume sequence and invalidate the chain.
+When no exact WinSxS folder is supplied, the exploit uses the marker checker to
+select one, then sends a single command request.
+
+The wire contract and reflected-output parser have unit coverage. No isolated
+vulnerable Windows target was available to confirm live execution of this exact
+public implementation; do not represent unit tests as a live exploitation
+result.
+
 ## Scanner interpretation
 
 `X-AspNet-Version`, `X-Powered-By`, and `Server` headers describe what a server

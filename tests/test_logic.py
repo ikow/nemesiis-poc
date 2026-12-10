@@ -5,6 +5,7 @@ import sys
 import unittest
 import urllib.parse
 from pathlib import Path
+from email.message import Message
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,12 +88,20 @@ class TestRequestContract(unittest.TestCase):
                 "https://example.test/app", 8, 13, self.folder, payload
             )
 
+    def test_http_request_preserves_query_backslashes(self):
+        request = nemesiis_check.build_http_request(self.url)
+        request_target = self.url.split("https://example.test:8443", 1)[1]
+        self.assertTrue(request.startswith(f"GET {request_target} HTTP/1.1\r\n".encode("ascii")))
+        self.assertIn(b"/..?\\..\\..\\..", request)
+
 
 class TestDecisionContract(unittest.TestCase):
     @patch("nemesiis_check.secrets.choice", return_value="A")
-    @patch("nemesiis_check.urllib.request.urlopen")
-    def test_only_exact_random_marker_confirms(self, urlopen, _choice):
-        urlopen.return_value = Response("A" * 16)
+    @patch("nemesiis_check.send_http_request")
+    def test_only_exact_random_marker_confirms(self, send_http_request, _choice):
+        headers = Message()
+        headers[nemesiis_check.CHECK_HEADER] = "A" * 16
+        send_http_request.return_value = (200, headers, b"")
         result = nemesiis_check.check_target(
             "https://example.test", winsxs_targets=[nemesiis_check.WINSXS_TARGETS[0]]
         )
@@ -100,9 +109,11 @@ class TestDecisionContract(unittest.TestCase):
         self.assertNotIn("vulnerable", result)
 
     @patch("nemesiis_check.secrets.choice", return_value="A")
-    @patch("nemesiis_check.urllib.request.urlopen")
-    def test_mismatched_marker_is_inconclusive(self, urlopen, _choice):
-        urlopen.return_value = Response("not-the-marker")
+    @patch("nemesiis_check.send_http_request")
+    def test_mismatched_marker_is_inconclusive(self, send_http_request, _choice):
+        headers = Message()
+        headers[nemesiis_check.CHECK_HEADER] = "not-the-marker"
+        send_http_request.return_value = (200, headers, b"")
         result = nemesiis_check.check_target(
             "https://example.test", winsxs_targets=[nemesiis_check.WINSXS_TARGETS[0]]
         )
