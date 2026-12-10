@@ -1,0 +1,7 @@
+# Suricata rules for CVE-2026-142748. These are not Snort-certified.
+
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS documented injection prefix (CVE-2026-142748)"; flow:to_server,established; http.uri.raw; pcre:"/\(X\(A\)\)\/:%E2%80%9D,1\)%E2%80%A8%23If/i"; classtype:web-application-attack; sid:2026142701; rev:2; metadata:cve CVE-2026-142748, severity critical;)
+
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"NEMESIIS WinSxS traversal target (CVE-2026-142748)"; flow:to_server,established; http.uri.raw; content:"/(X(A))/"; content:"/.../.../.../"; content:"/Windows/WinSxS/"; nocase; content:"aspnet_webadmin"; nocase; content:"/default.aspx/"; nocase; content:"/..?\\"; classtype:web-application-attack; sid:2026142702; rev:2; metadata:cve CVE-2026-142748, severity critical;)
+
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"NEMESIIS authorized-check response marker"; flow:to_client,established; http.header; content:"X-NemesIIS-Check|3A|"; nocase; classtype:web-application-attack; sid:2026142703; rev:2; metadata:cve CVE-2026-142748, severity high;)

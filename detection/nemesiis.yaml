@@ -1,0 +1,113 @@
+title: NemesIIS - High Confidence Request Pattern
+id: a1b2c3d4-5678-4abc-8ef0-123456789abc
+status: experimental
+description: Detects the documented CVE-2026-142748 request shape. Confirm whether the log source stores an encoded or decoded URI before deployment.
+references:
+    - https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
+    - https://www.slcyber.io/research/nemesiis-writeup
+author: NemesIIS contributors
+date: 2026-12-09
+logsource:
+    category: webserver
+    product: iis
+detection:
+    session_and_pragma:
+        cs-uri-stem|contains|all:
+            - '(X(A))/:%E2%80%9D,1)'
+            - '%E2%80%A8%23If'
+            - '%E2%80%A8Shared%20Sub%20New'
+    traversal_and_target:
+        cs-uri-stem|contains|all:
+            - '/.../.../.../'
+            - '/Windows/WinSxS/'
+            - 'aspnet_webadmin'
+            - '/default.aspx/'
+    condition: session_and_pragma and traversal_and_target
+falsepositives:
+    - Authorized CVE-2026-142748 marker checks
+level: critical
+tags:
+    - attack.initial-access
+    - attack.t1190
+    - cve.2026-142748
+
+---
+title: IIS Worker Launching the VB.NET Compiler
+id: e5f6a7b8-9012-4ef0-8234-56789abcdef0
+status: experimental
+description: Detects ASP.NET dynamic compilation. This is expected on some applications and must be correlated with a suspicious request or child process.
+references:
+    - https://www.slcyber.io/research/nemesiis-writeup
+author: NemesIIS contributors
+date: 2026-12-09
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        ParentImage|endswith: '\w3wp.exe'
+        Image|endswith: '\vbc.exe'
+    condition: selection
+falsepositives:
+    - Normal first-use or changed-page ASP.NET compilation
+level: medium
+tags:
+    - attack.execution
+    - attack.t1059
+
+---
+title: IIS Worker Launching a Command Interpreter
+id: f6a7b8c9-0123-4f01-9234-6789abcdef01
+status: experimental
+description: Detects a high-risk command interpreter launched directly by an IIS worker. It is not specific to CVE-2026-142748.
+author: NemesIIS contributors
+date: 2026-12-09
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    parent:
+        ParentImage|endswith: '\w3wp.exe'
+    child:
+        Image|endswith:
+            - '\cmd.exe'
+            - '\powershell.exe'
+            - '\pwsh.exe'
+            - '\cscript.exe'
+            - '\wscript.exe'
+            - '\mshta.exe'
+    condition: parent and child
+falsepositives:
+    - Applications explicitly designed to launch command interpreters
+level: high
+tags:
+    - attack.execution
+    - attack.t1059
+
+---
+title: IIS Worker Creating an Executable Web File
+id: b8c9d0e1-2345-4123-9567-89abcdef0123
+status: experimental
+description: Detects an IIS worker creating an executable ASP.NET file beneath a conventional web root. It is not specific to CVE-2026-142748.
+author: NemesIIS contributors
+date: 2026-12-09
+logsource:
+    category: file_event
+    product: windows
+detection:
+    creator:
+        Image|endswith: '\w3wp.exe'
+    web_root:
+        TargetFilename|contains: '\inetpub\'
+    executable_extension:
+        TargetFilename|endswith:
+            - '.aspx'
+            - '.ashx'
+            - '.asmx'
+    condition: creator and web_root and executable_extension
+falsepositives:
+    - Applications that generate pages beneath their web root
+level: high
+tags:
+    - attack.persistence
+    - attack.t1505.003

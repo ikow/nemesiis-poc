@@ -1,0 +1,37 @@
+// CVE-2026-142748 hunting examples for Microsoft Defender for Endpoint.
+// Each signal is generic. Correlate it with IIS access logs and update status.
+
+// Dynamic ASP.NET compilation: expected on some applications, so low fidelity.
+DeviceProcessEvents
+| where Timestamp > ago(7d)
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName =~ "vbc.exe"
+| project Timestamp, DeviceName, ProcessCommandLine,
+          InitiatingProcessCommandLine, AccountName
+| sort by Timestamp desc
+
+// Direct command interpreter child of an IIS worker: high-risk behavior.
+let CommandInterpreters = dynamic([
+    "cmd.exe", "powershell.exe", "pwsh.exe",
+    "cscript.exe", "wscript.exe", "mshta.exe"
+]);
+DeviceProcessEvents
+| where Timestamp > ago(7d)
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ (CommandInterpreters)
+| project Timestamp, DeviceName, FileName, ProcessCommandLine,
+          AccountName, InitiatingProcessCommandLine
+| sort by Timestamp desc
+
+// Executable ASP.NET file created by w3wp beneath a conventional web root.
+DeviceFileEvents
+| where Timestamp > ago(7d)
+| where ActionType == "FileCreated"
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FolderPath contains @"\inetpub\"
+| where FileName endswith ".aspx"
+    or FileName endswith ".ashx"
+    or FileName endswith ".asmx"
+| project Timestamp, DeviceName, FolderPath, FileName,
+          SHA256, InitiatingProcessCommandLine
+| sort by Timestamp desc
